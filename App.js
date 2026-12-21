@@ -4,6 +4,9 @@
 // apariencia, notificaciones locales reales y privacidad.
 // Datos de ejemplo editables: ningún dato personal. Todo se guarda
 // solo en el dispositivo (AsyncStorage).
+// BUILD DE PRUEBA interna: Plus y Familia desbloqueados sin cobro para
+// poder testear todo. Antes de publicar en tiendas, poner TEST_BUILD=false
+// (y activar el pago verificado de App Store / Google Play).
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Alert, Image, Linking, Modal, Platform, Pressable, ScrollView, Share,
@@ -11,6 +14,8 @@ import {
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as ImagePicker from 'expo-image-picker';
+import { File, Paths } from 'expo-file-system';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import {
@@ -21,7 +26,8 @@ import {
 const LOGO = require('./assets/logo.png');
 const KEY = 'olimia-state-v2';
 const OLD_KEY = 'olimia-state-v1';
-const VERSION = '1.1';
+const VERSION = '1.3';
+const TEST_BUILD = true;
 
 const DEMO = [
   { id: '1', name: 'Netflix', category: 'Streaming', color: '#b20710', amount: 12.99, day: 22, cycle: 'Mensual', status: 'activa', history: [{ amount: 12.99, date: '2026-01-01', note: 'Precio inicial (ejemplo)' }] },
@@ -104,7 +110,9 @@ const looksLikeSecret = (s) => {
 };
 
 const DEFAULT_SETTINGS = {
-  name: '', mode: 'personal', plan: 'gratis', appearance: 'sistema', accent: 'burdeos',
+  name: '', photoUri: '', mode: 'personal',
+  plan: TEST_BUILD ? 'familia' : 'gratis', testUnlockApplied: TEST_BUILD,
+  appearance: 'sistema', accent: 'burdeos',
   remind: true, notifyHour: 9, onboarded: false, emailProvider: '',
   notif: { antes: true, diaAntes: true, prueba: true, subida: true, fallido: true, recibo: true },
 };
@@ -151,7 +159,26 @@ export default function App() {
           const s = JSON.parse(raw);
           if (Array.isArray(s.subs)) setSubs(s.subs);
           if (Array.isArray(s.events)) setEvents(s.events);
-          if (s.settings) setSettings({ ...DEFAULT_SETTINGS, ...s.settings, notif: { ...DEFAULT_SETTINGS.notif, ...(s.settings.notif || {}) } });
+          if (s.settings) {
+            const loadedSettings = { ...DEFAULT_SETTINGS, ...s.settings, notif: { ...DEFAULT_SETTINGS.notif, ...(s.settings.notif || {}) } };
+            // La referencia a la foto vive en AsyncStorage; el archivo, en la
+            // carpeta de documentos de la app. Si ya no existe (por ejemplo,
+            // tras reinstalar), volvemos al logotipo de Olimia.
+            if (loadedSettings.photoUri) {
+              try {
+                if (!new File(loadedSettings.photoUri).exists) loadedSettings.photoUri = '';
+              } catch (e) { loadedSettings.photoUri = ''; }
+            }
+            if (!PLANS.some((x) => x.id === loadedSettings.plan)) loadedSettings.plan = 'gratis';
+            // Al actualizar a esta build de prueba, desbloqueamos Familia
+            // una sola vez (todo Plus incluido) sin cobro. Después se
+            // puede cambiar de plan en Perfil para probar también Gratis.
+            if (TEST_BUILD && !loadedSettings.testUnlockApplied) {
+              loadedSettings.plan = 'familia';
+              loadedSettings.testUnlockApplied = true;
+            }
+            setSettings(loadedSettings);
+          }
         } else {
           // Migración desde la versión sencilla: se conservan cargos y ajustes,
           // y la bienvenida completa se muestra una vez.
@@ -161,7 +188,8 @@ export default function App() {
             if (Array.isArray(s.subs)) setSubs(s.subs.map((x) => ({ status: 'activa', history: [], ...x })));
             setSettings((prev) => ({
               ...prev,
-              plan: s.plan || prev.plan,
+              plan: TEST_BUILD ? 'familia' : (s.plan || prev.plan),
+              testUnlockApplied: TEST_BUILD,
               appearance: s.appearance || prev.appearance,
               remind: typeof s.remind === 'boolean' ? s.remind : prev.remind,
               notifyHour: [8, 9, 10, 20].includes(s.notifyHour) ? s.notifyHour : prev.notifyHour,
@@ -222,9 +250,74 @@ export default function App() {
         : 'Activa las notificaciones de Olimia en los ajustes del móvil y vuelve a intentarlo.');
   };
 
+  // ---------- Foto de perfil ----------
+  // La foto elegida se copia a la carpeta de documentos de Olimia (la URI
+  // temporal del selector puede caducar) y su referencia se guarda en
+  // AsyncStorage dentro de settings.photoUri. Sin foto, se ve el logotipo.
+  const profilePhotoSource = settings.photoUri ? { uri: settings.photoUri } : LOGO;
+
+  const deletePhotoFile = (uri) => {
+    if (!uri) return;
+    try {
+      const file = new File(uri);
+      if (file.exists) file.delete();
+    } catch (e) { /* ya no estaba */ }
+  };
+
+  const pickProfilePhoto = async () => {
+    try {
+      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!permission.granted) {
+        Alert.alert(
+          'Permiso necesario',
+          'Para elegir tu foto de perfil, Olimia necesita acceso a tus fotos. Puedes activarlo en Ajustes del móvil > Olimia > Fotos.',
+        );
+        return;
+      }
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        aspect: [1, 1],
+        quality: 0.85,
+      });
+      if (result.canceled || !result.assets?.[0]?.uri) return;
+      const asset = result.assets[0];
+      const rawExt = String(asset.fileName || asset.uri).split('?')[0].split('.').pop()?.toLowerCase();
+      const ext = ['jpg', 'jpeg', 'png', 'heic', 'heif', 'webp'].includes(rawExt) ? rawExt : 'jpg';
+      const destination = new File(Paths.document, 'profile-photo-' + Date.now() + '.' + ext);
+      await new File(asset.uri).copy(destination);
+      const previous = settings.photoUri;
+      setSetting({ photoUri: destination.uri });
+      if (previous && previous !== destination.uri) deletePhotoFile(previous);
+    } catch (e) {
+      Alert.alert('Foto de perfil', 'No se pudo guardar la foto elegida. Inténtalo de nuevo.');
+    }
+  };
+
+  const removeProfilePhoto = () => {
+    Alert.alert('Quitar foto', '¿Quitar tu foto de perfil? En su lugar se verá el logotipo de Olimia.', [
+      { text: 'Cancelar', style: 'cancel' },
+      {
+        text: 'Quitar foto', style: 'destructive',
+        onPress: () => { deletePhotoFile(settings.photoUri); setSetting({ photoUri: '' }); },
+      },
+    ]);
+  };
+
+  const profilePhotoOptions = () => {
+    const buttons = [
+      { text: settings.photoUri ? 'Cambiar foto' : 'Elegir foto', onPress: pickProfilePhoto },
+    ];
+    if (settings.photoUri) buttons.push({ text: 'Quitar foto', style: 'destructive', onPress: removeProfilePhoto });
+    buttons.push({ text: 'Cancelar', style: 'cancel' });
+    Alert.alert('Foto de perfil', 'Tu foto se guarda solo en este dispositivo.', buttons);
+  };
+
   const addSub = (item) => {
     if (plan === 'gratis' && active.length >= 5) {
-      Alert.alert('Plan Gratis', 'Has llegado a 5 suscripciones. Pasa a Plus para añadir más (el pago se activará en las tiendas al publicar).');
+      Alert.alert('Plan Gratis', TEST_BUILD
+        ? 'Has llegado a 5 suscripciones en Gratis. En esta versión de prueba puedes activar Plus o Familia gratis en Perfil.'
+        : 'Has llegado a 5 suscripciones. Pasa a Plus para añadir más (el pago se activará en las tiendas al publicar).');
       return;
     }
     setEditing({ id: String(Date.now()), name: item.name, category: item.category, color: item.color, amount: String(item.amount), day: '1', cycle: 'Mensual', status: 'activa', history: [], cancelUrl: '', payment: '', notes: '', trialEnd: '' });
@@ -321,12 +414,17 @@ export default function App() {
   };
 
   const exportData = async () => {
-    const payload = JSON.stringify({ app: 'Olimia', version: VERSION, exportedAt: new Date().toISOString(), subs, events, settings: { ...settings } }, null, 2);
+    const { photoUri, ...exportableSettings } = settings;
+    const payload = JSON.stringify({
+      app: 'Olimia', version: VERSION, exportedAt: new Date().toISOString(), subs, events,
+      settings: { ...exportableSettings, hasProfilePhoto: !!photoUri },
+    }, null, 2);
     try { await Share.share({ title: 'Mis datos de Olimia', message: payload }); } catch (e) { /* cancelado */ }
   };
 
   const deleteAll = () => {
     if (deleteText !== 'BORRAR') { Alert.alert('Confirmación', 'Escribe BORRAR para confirmar.'); return; }
+    deletePhotoFile(settings.photoUri);
     setSubs([]); setEvents([]); setSettings({ ...DEFAULT_SETTINGS, onboarded: true });
     setDeleteOpen(false); setDeleteText(''); setTab('Inicio');
     Alert.alert('Datos borrados', 'Se han borrado todos tus datos de Olimia en este dispositivo.');
@@ -433,7 +531,9 @@ export default function App() {
           <Pressable onPress={() => setTab('Perfil')}>
             {card(<View>
               <Text style={[styles.name, { color: t.text }]}>Olimia Plus</Text>
-              <Text style={{ color: t.muted }}>Ilimitadas, avisos de subidas y fin de pruebas por 12,99 €/año. Usas {active.length} de 5 en Gratis.</Text>
+              <Text style={{ color: t.muted }}>{TEST_BUILD
+                ? 'Versión de prueba: activa Plus o Familia gratis en Perfil para testearlo todo. Usas ' + active.length + ' de 5 en Gratis.'
+                : 'Ilimitadas, avisos de subidas y fin de pruebas por 12,99 €/año. Usas ' + active.length + ' de 5 en Gratis.'}</Text>
             </View>)}
           </Pressable>
         ) : null}
@@ -539,38 +639,118 @@ export default function App() {
   const renderPerfil = () => (
     <View>
       <View style={{ alignItems: 'center', marginVertical: 14 }}>
-        <Image source={LOGO} style={styles.logoBig} />
-        <Text style={[styles.title, { color: t.text }]}>{settings.name || 'Olimia'}</Text>
+        <Pressable onPress={profilePhotoOptions} accessibilityRole="button"
+          accessibilityLabel={settings.photoUri ? 'Cambiar foto de perfil' : 'Añadir foto de perfil'}>
+          <Image source={profilePhotoSource}
+            style={[styles.profilePhoto, { borderColor: t.accent }]} />
+          <View style={[styles.photoBadge, { backgroundColor: t.accent, borderColor: t.bg }]}>
+            <Text style={styles.photoBadgeText}>{settings.photoUri ? '✎' : '+'}</Text>
+          </View>
+        </Pressable>
+        <Pressable onPress={profilePhotoOptions} style={{ marginTop: 8 }}>
+          <Text style={{ color: t.accent, fontWeight: '700' }}>
+            {settings.photoUri ? 'Cambiar foto de perfil' : 'Añadir tu foto de perfil'}
+          </Text>
+        </Pressable>
+        {settings.photoUri ? (
+          <Pressable onPress={removeProfilePhoto} style={{ marginTop: 6 }}>
+            <Text style={{ color: '#c0392b', fontWeight: '600' }}>Quitar foto</Text>
+          </Pressable>
+        ) : (
+          <Text style={{ color: t.muted, marginTop: 6, textAlign: 'center' }}>
+            Sin foto se queda el logotipo de Olimia.
+          </Text>
+        )}
+        <Text style={[styles.title, { color: t.text, marginTop: 10 }]}>{settings.name || 'Olimia'}</Text>
         <Text style={{ color: t.muted }}>Plan actual: {PLANS.find((p) => p.id === plan)?.name} · Modo {settings.mode}</Text>
+        {TEST_BUILD ? (
+          <Text style={{ color: t.accent, fontWeight: '800', marginTop: 4, textAlign: 'center' }}>
+            Versión de prueba · Plus y Familia desbloqueados sin cobro
+          </Text>
+        ) : null}
         {saved > 0 ? <Text style={{ color: t.accent, fontWeight: '700', marginTop: 4 }}>Ahorro al cancelar: {eur(saved)}/año</Text> : null}
       </View>
+
+      {section('Tu perfil')}
       <Text style={{ color: t.muted }}>Tu nombre</Text>
       <TextInput value={settings.name} onChangeText={(v) => setSetting({ name: v })} placeholder="¿Cómo te llamas?"
         placeholderTextColor={t.muted} style={[styles.input, { color: t.text, borderColor: t.line }]} />
+      <Text style={{ color: t.muted }}>Cómo vas a usar Olimia</Text>
       <View style={styles.chips}>
         {[['personal', 'Personal'], ['familia', 'Familia'], ['autonomo', 'Autónomo']].map(([id, label]) =>
           chip(label, settings.mode === id, () => setSetting({ mode: id }), id))}
       </View>
 
+      {section('Bienvenida paso a paso')}
+      {card(<View>
+        <Text style={{ color: t.muted }}>
+          Repite la guía de inicio: tu nombre, modo de uso, primeros cargos, avisos y apariencia.
+        </Text>
+        <Pressable onPress={() => { setWelcomeStep(0); setSetting({ onboarded: false }); }} style={{ marginTop: 12 }}>
+          <Text style={{ color: t.accent, fontWeight: '700' }}>Repetir la bienvenida</Text>
+        </Pressable>
+      </View>)}
+
       {section('Planes')}
+      {TEST_BUILD ? (
+        <Text style={{ color: t.muted, marginBottom: 10 }}>
+          Estás en la versión de prueba: puedes activar Gratis, Plus y Familia sin pagar para testearlo todo. Al publicar en tiendas, Plus y Familia se pagarán con App Store y Google Play.
+        </Text>
+      ) : null}
       {PLANS.map((p) => (
         <Pressable key={p.id} onPress={() => {
-          if (p.id === 'gratis') setSetting({ plan: 'gratis' });
+          if (TEST_BUILD || p.id === 'gratis') setSetting({ plan: p.id });
           else Alert.alert('Pago en tiendas', 'Plus y Familia se activarán con el pago seguro de App Store y Google Play cuando Olimia se publique. En esta versión no se cobra nada y no se pueden activar gratis.');
         }}>
           {card(<View>
-            <Text style={[styles.name, { color: t.text }]}>{p.name} · {p.price}{p.id === 'plus' ? '  ★ favorito' : ''}</Text>
+            <View style={styles.rowInner}>
+              <Text style={[styles.name, { color: t.text, flex: 1 }]}>{p.name} · {p.price}{p.id === 'plus' ? '  ★ favorito' : ''}</Text>
+              {plan === p.id ? (
+                <View style={[styles.planBadge, { backgroundColor: t.accent }]}>
+                  <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>ACTUAL</Text>
+                </View>
+              ) : null}
+            </View>
             {p.features.map((f) => <Text key={f} style={{ color: t.muted }}>• {f}</Text>)}
-            {p.id === 'gratis' ? <Text style={{ color: t.muted, marginTop: 6 }}>Uso: {active.length} de 5</Text> : null}
+            {TEST_BUILD && p.id !== 'gratis' ? (
+              <Text style={{ color: t.accent, fontWeight: '800', marginTop: 8 }}>
+                {plan === p.id ? '✓ Desbloqueado en esta prueba · Sin cobro' : 'Toca para activarlo gratis en esta prueba'}
+              </Text>
+            ) : null}
+            {p.id === 'gratis' ? (
+              <View style={{ marginTop: 8 }}>
+                <Text style={{ color: t.muted }}>Uso: {active.length} de 5</Text>
+                <View style={[styles.progressTrackLight, { marginTop: 6 }]}>
+                  <View style={[styles.progressFill, { width: (Math.min(1, active.length / 5) * 100) + '%', backgroundColor: t.accent }]} />
+                </View>
+              </View>
+            ) : null}
           </View>, plan === p.id ? { borderColor: t.accent, borderWidth: 2 } : null, p.id)}
         </Pressable>
       ))}
 
       {section('Apariencia')}
-      <View style={styles.chips}>
-        {[['sistema', 'Como el móvil'], ['claro', 'Claro'], ['oscuro', 'Oscuro premium']].map(([id, label]) =>
-          chip(label, appearance === id, () => setSetting({ appearance: id }), id))}
+      <Text style={{ color: t.muted, marginBottom: 10 }}>
+        El oscuro elegante premium solo aparece con el modo oscuro del móvil, salvo que lo elijas siempre aquí.
+      </Text>
+      <View style={styles.appearanceRow}>
+        {[['sistema', 'Como el móvil'], ['claro', 'Claro'], ['oscuro', 'Oscuro premium']].map(([id, label]) => (
+          <Pressable key={id} onPress={() => setSetting({ appearance: id })}
+            style={[styles.appearanceOption, {
+              borderColor: appearance === id ? t.accent : t.line,
+              borderWidth: appearance === id ? 2 : 1,
+              backgroundColor: t.card,
+            }]}>
+            <View style={styles.appearancePreview}>
+              <View style={{ flex: 1, backgroundColor: id === 'oscuro' ? '#101018' : '#ffffff' }} />
+              <View style={{ flex: 1, backgroundColor: id === 'claro' ? '#f1ece5' : '#23232f' }} />
+              <View style={[styles.appearanceDot, { backgroundColor: t.accent }]} />
+            </View>
+            <Text style={{ color: t.text, fontWeight: appearance === id ? '800' : '600', textAlign: 'center' }}>{label}</Text>
+          </Pressable>
+        ))}
       </View>
+      <Text style={{ color: t.muted, marginBottom: 8 }}>Color elegante de acento (también tiñe Inicio y la barra inferior)</Text>
       <View style={styles.chips}>
         {ACCENTS.map((a) => (
           <Pressable key={a.id} onPress={() => setSetting({ accent: a.id })}
@@ -593,6 +773,7 @@ export default function App() {
         <View style={styles.chips}>
           {[8, 9, 10, 20].map((h) => chip(h + ':00', notifyHour === h, () => setSetting({ notifyHour: h }), 'h' + h))}
         </View>
+        {notifToggle('antes', 'Avisos antes del cobro según tu plan')}
         {notifToggle('diaAntes', 'Aviso el día anterior')}
         {notifToggle('prueba', 'Fin de pruebas gratuitas')}
         {notifToggle('subida', 'Subidas de tarifa')}
@@ -638,13 +819,10 @@ export default function App() {
       {section('Privacidad y seguridad')}
       {card(<View>
         <Text style={{ color: t.muted }}>
-          Esta versión guarda tus datos solo en este dispositivo y no pide contraseñas de banco ni de email. No compartas esta copia con tus cargos reales.
+          Esta versión guarda tus datos y tu foto de perfil solo en este dispositivo y no pide contraseñas de banco ni de email. No compartas esta copia con tus cargos reales.
         </Text>
         <Pressable onPress={exportData} style={{ marginTop: 12 }}>
           <Text style={{ color: t.accent, fontWeight: '700' }}>Descargar mis datos</Text>
-        </Pressable>
-        <Pressable onPress={() => { setWelcomeStep(0); setSetting({ onboarded: false }); }} style={{ marginTop: 12 }}>
-          <Text style={{ color: t.accent, fontWeight: '700' }}>Bienvenida paso a paso</Text>
         </Pressable>
         <Pressable onPress={() => setDeleteOpen(true)} style={{ marginTop: 12 }}>
           <Text style={{ color: '#c0392b', fontWeight: '700' }}>Borrar todos mis datos</Text>
@@ -946,7 +1124,7 @@ export default function App() {
         {tabs.map((x) => (
           <Pressable key={x} style={[styles.tab, tab === x && { backgroundColor: t.accent }]} onPress={() => setTab(x)}>
             {x === 'Perfil'
-              ? <Image source={LOGO} style={styles.tabLogo} />
+              ? <Image source={profilePhotoSource} style={[styles.tabLogo, settings.photoUri && styles.tabPhoto]} />
               : <Text style={{ fontSize: 17, color: tab === x ? '#fff' : t.muted }}>{icons[x]}</Text>}
             <Text numberOfLines={1} style={{ fontSize: 9, color: tab === x ? '#fff' : t.muted, fontWeight: tab === x ? '700' : '400' }}>{x}</Text>
           </Pressable>
@@ -1064,6 +1242,17 @@ const styles = StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 16 },
   logo: { width: 52, height: 52, borderRadius: 14 },
   logoBig: { width: 104, height: 104, borderRadius: 26, marginBottom: 8 },
+  profilePhoto: { width: 104, height: 104, borderRadius: 52, borderWidth: 3 },
+  photoBadge: {
+    position: 'absolute', right: 2, bottom: 2, width: 32, height: 32, borderRadius: 16,
+    borderWidth: 2, alignItems: 'center', justifyContent: 'center',
+  },
+  photoBadgeText: { color: '#fff', fontSize: 17, fontWeight: '800', lineHeight: 19 },
+  planBadge: { borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3 },
+  appearanceRow: { flexDirection: 'row', gap: 8, marginBottom: 12 },
+  appearanceOption: { flex: 1, borderRadius: 16, padding: 10, gap: 8 },
+  appearancePreview: { height: 52, borderRadius: 12, overflow: 'hidden', flexDirection: 'row' },
+  appearanceDot: { position: 'absolute', right: 8, bottom: 8, width: 14, height: 14, borderRadius: 7 },
   title: { fontSize: 26, fontWeight: '800' },
   iconBtn: { width: 44, height: 44, borderRadius: 22, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   plus: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
@@ -1106,4 +1295,5 @@ const styles = StyleSheet.create({
   },
   tab: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 2, borderRadius: 999, paddingVertical: 7, paddingHorizontal: 2 },
   tabLogo: { width: 22, height: 22, borderRadius: 6 },
+  tabPhoto: { borderRadius: 11 },
 });
