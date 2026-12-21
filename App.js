@@ -5,6 +5,10 @@ import {
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import {
+  OFFSETS_BY_PLAN, requestNotificationPermission, sendTestNotification,
+  syncChargeNotifications,
+} from './notifications';
 
 const LOGO = require('./assets/logo.png');
 const KEY = 'olimia-state-v1';
@@ -58,6 +62,8 @@ export default function App() {
   const [plan, setPlan] = useState('gratis');
   const [appearance, setAppearance] = useState('sistema'); // sistema | claro | oscuro
   const [remind, setRemind] = useState(true);
+  const [notifyHour, setNotifyHour] = useState(9);
+  const [notifInfo, setNotifInfo] = useState('');
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState(null);
   const [query, setQuery] = useState('');
@@ -77,6 +83,7 @@ export default function App() {
           if (s.plan) setPlan(s.plan);
           if (s.appearance) setAppearance(s.appearance);
           if (typeof s.remind === 'boolean') setRemind(s.remind);
+          if ([8, 9, 10, 20].includes(s.notifyHour)) setNotifyHour(s.notifyHour);
         } catch (e) { /* datos corruptos: se usan los ejemplos */ }
       }
       setLoaded(true);
@@ -84,8 +91,44 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (loaded) AsyncStorage.setItem(KEY, JSON.stringify({ subs, plan, appearance, remind })).catch(() => {});
-  }, [subs, plan, appearance, remind, loaded]);
+    if (loaded) AsyncStorage.setItem(KEY, JSON.stringify({ subs, plan, appearance, remind, notifyHour })).catch(() => {});
+  }, [subs, plan, appearance, remind, notifyHour, loaded]);
+
+  // Notificaciones reales: al cargar y cada vez que cambian cargos o ajustes
+  // se cancelan los avisos anteriores y se programan los nuevos.
+  useEffect(() => {
+    if (!loaded) return;
+    let alive = true;
+    syncChargeNotifications(subs, { enabled: remind, plan, hour: notifyHour })
+      .then((r) => {
+        if (!alive) return;
+        if (!remind) setNotifInfo('Avisos desactivados.');
+        else if (r.permission && r.permission !== 'granted') setNotifInfo('Sin permiso de notificaciones: actívalo en los ajustes del móvil.');
+        else setNotifInfo(r.scheduled + ' avisos programados en este móvil.');
+      })
+      .catch(() => { if (alive) setNotifInfo('No se pudieron programar los avisos.'); });
+    return () => { alive = false; };
+  }, [subs, remind, plan, notifyHour, loaded]);
+
+  const toggleRemind = async (value) => {
+    if (value) {
+      const permission = await requestNotificationPermission().catch(() => 'denied');
+      if (permission !== 'granted') {
+        Alert.alert('Permiso necesario', 'Para avisarte antes de cada cobro, Olimia necesita permiso de notificaciones. Puedes activarlo en Ajustes del móvil > Olimia > Notificaciones.');
+      }
+    }
+    setRemind(value);
+  };
+
+  const testNotification = async () => {
+    const permission = await sendTestNotification().catch(() => 'denied');
+    Alert.alert(
+      permission === 'granted' ? 'Aviso de prueba' : 'Sin permiso',
+      permission === 'granted'
+        ? 'Te llegará una notificación en 5 segundos. Bloquea la pantalla para verla como la verías de verdad.'
+        : 'Activa las notificaciones de Olimia en los ajustes del móvil y vuelve a intentarlo.',
+    );
+  };
 
   const sorted = useMemo(() => [...subs].sort((a, b) => nextDate(a.day) - nextDate(b.day)), [subs]);
   const total = subs.reduce((s, x) => s + Number(x.amount || 0), 0);
@@ -200,7 +243,7 @@ export default function App() {
           </Card>
         );
       })}
-      <Card><Text style={[styles.name, { color: t.text }]}>Subidas y pruebas gratuitas</Text><Text style={{ color: t.muted }}>Con Plus, Olimia te avisará de subidas de tarifa y del fin de pruebas gratuitas. Las notificaciones reales al móvil se activan en la versión de tiendas.</Text></Card>
+      <Card><Text style={[styles.name, { color: t.text }]}>Subidas y pruebas gratuitas</Text><Text style={{ color: t.muted }}>Con Plus, Olimia te avisará de subidas de tarifa y del fin de pruebas gratuitas. Los avisos antes del cobro ya llegan como notificaciones reales a este móvil si están activados en Perfil.</Text></Card>
     </View>
   );
 
@@ -231,10 +274,24 @@ export default function App() {
           </Pressable>
         ))}
       </View>
+      <Text style={[styles.section, { color: t.text }]}>Notificaciones</Text>
       <Card style={styles.row}>
         <Text style={{ flex: 1, color: t.text }}>Avisos antes del cobro</Text>
-        <Switch value={remind} onValueChange={setRemind} />
+        <Switch value={remind} onValueChange={toggleRemind} />
       </Card>
+      <Text style={{ color: t.muted, marginBottom: 8 }}>
+        Olimia te avisa {(OFFSETS_BY_PLAN[plan] || [1]).join(', ')} día(s) antes de cada cobro, a la hora que elijas. {notifInfo}
+      </Text>
+      <View style={styles.chips}>
+        {[8, 9, 10, 20].map((h) => (
+          <Pressable key={h} onPress={() => setNotifyHour(h)} style={[styles.chip, { borderColor: t.accent, backgroundColor: notifyHour === h ? t.accent : 'transparent' }]}>
+            <Text style={{ color: notifyHour === h ? '#fff' : t.text }}>{h}:00</Text>
+          </Pressable>
+        ))}
+      </View>
+      <Pressable onPress={testNotification}>
+        <Card><Text style={{ color: t.accent, fontWeight: '700' }}>Probar una notificación</Text></Card>
+      </Pressable>
       <Pressable onPress={() => Alert.alert('Restablecer ejemplos', '¿Volver a los datos de ejemplo?', [
         { text: 'Cancelar', style: 'cancel' }, { text: 'Sí', onPress: () => setSubs(DEMO) },
       ])}>

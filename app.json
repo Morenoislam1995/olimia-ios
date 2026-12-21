@@ -1,1 +1,38 @@
-{"expo":{"android":{"adaptiveIcon":{"backgroundColor":"#ffffff","foregroundImage":"./assets/adaptive-icon.png"},"package":"es.olimia.app"},"icon":"./assets/icon.png","ios":{"bundleIdentifier":"es.olimia.app","supportsTablet":true},"name":"Olimia","orientation":"portrait","slug":"olimia","splash":{"backgroundColor":"#ffffff","image":"./assets/splash.png","resizeMode":"contain"},"userInterfaceStyle":"automatic","version":"1.0.0","web":{"favicon":"./assets/icon.png"}}}
+{
+  "expo": {
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#ffffff",
+        "foregroundImage": "./assets/adaptive-icon.png"
+      },
+      "package": "es.olimia.app"
+    },
+    "icon": "./assets/icon.png",
+    "ios": {
+      "bundleIdentifier": "es.olimia.app",
+      "supportsTablet": true
+    },
+    "name": "Olimia",
+    "orientation": "portrait",
+    "slug": "olimia",
+    "splash": {
+      "backgroundColor": "#ffffff",
+      "image": "./assets/splash.png",
+      "resizeMode": "contain"
+    },
+    "userInterfaceStyle": "automatic",
+    "version": "1.0.0",
+    "web": {
+      "favicon": "./assets/icon.png"
+    },
+    "plugins": [
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/icon.png",
+          "color": "#7a1f2b"
+        }
+      ]
+    ]
+  }
+}
