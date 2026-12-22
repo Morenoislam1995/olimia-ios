@@ -13,6 +13,7 @@ import {
   StyleSheet, Switch, Text, TextInput, useColorScheme, View,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
+import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as ImagePicker from 'expo-image-picker';
 import { File, Paths } from 'expo-file-system';
@@ -470,8 +471,8 @@ export default function App() {
         <Text style={[styles.title, { color: t.text }]}>{settings.name ? 'Hola, ' + settings.name : 'Olimia'}</Text>
         <Text style={{ color: t.muted }}>Ningún cargo te pilla por sorpresa</Text>
       </View>
-      <Pressable style={[styles.iconBtn, { borderColor: t.line }]} onPress={() => setTab('Avisos')}>
-        <Text style={{ fontSize: 19, color: t.accent }}>♪</Text>
+      <Pressable style={[styles.iconBtn, { borderColor: t.line }]} onPress={() => setTab('Avisos')} accessibilityLabel="Avisos">
+        <Ionicons name="notifications-outline" size={21} color={t.accent} />
       </Pressable>
       <Pressable style={[styles.plus, { backgroundColor: t.accent }]} onPress={() => setAdding(true)}>
         <Text style={styles.plusText}>+</Text>
@@ -1106,7 +1107,7 @@ export default function App() {
   };
 
   const tabs = ['Inicio', 'Suscripciones', 'Calendario', 'Avisos', 'Perfil'];
-  const icons = { Inicio: '⌂', Suscripciones: '▦', Calendario: '▤', Avisos: '♪', Perfil: '●' };
+  const icons = { Inicio: '⌂', Suscripciones: '▦', Calendario: '▤', Perfil: '●' };
 
   return (
     <View style={[styles.root, { backgroundColor: t.bg }]}>
@@ -1125,7 +1126,9 @@ export default function App() {
           <Pressable key={x} style={[styles.tab, tab === x && { backgroundColor: t.accent }]} onPress={() => setTab(x)}>
             {x === 'Perfil'
               ? <Image source={profilePhotoSource} style={[styles.tabLogo, settings.photoUri && styles.tabPhoto]} />
-              : <Text style={{ fontSize: 17, color: tab === x ? '#fff' : t.muted }}>{icons[x]}</Text>}
+              : x === 'Avisos'
+                ? <Ionicons name={tab === x ? 'notifications' : 'notifications-outline'} size={19} color={tab === x ? '#fff' : t.muted} />
+                : <Text style={{ fontSize: 17, color: tab === x ? '#fff' : t.muted }}>{icons[x]}</Text>}
             <Text numberOfLines={1} style={{ fontSize: 9, color: tab === x ? '#fff' : t.muted, fontWeight: tab === x ? '700' : '400' }}>{x}</Text>
           </Pressable>
         ))}
